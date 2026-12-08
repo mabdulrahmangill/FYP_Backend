@@ -9,10 +9,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { env } from './config/env.js';
+import { connectDB } from './config/db.js';
 import routes from './routes/index.js';
 import { sanitizeRequest } from './utils/sanitize.js';
 import { notFound, errorHandler } from './middleware/error.js';
 import { UPLOAD_DIR } from './services/storage.js';
+import { closeExpiredTasks } from './services/domain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -47,6 +49,22 @@ export function createApp() {
     })
   );
 
+  // Connect to MongoDB on request (needed on Vercel)
+  let lastSweep = 0;
+  app.use('/api', async (_req, _res, next) => {
+    try {
+      await connectDB();
+      // timers don't run reliably on Vercel, so close expired tasks during requests
+      if (!env.isTest && Date.now() - lastSweep > 10 * 60 * 1000) {
+        lastSweep = Date.now();
+        await closeExpiredTasks().catch(() => {});
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use('/uploads', express.static(UPLOAD_DIR)); // local-disk fallback when Cloudinary is not configured
   app.use('/api', routes);
   app.use('/api', notFound);
@@ -64,3 +82,5 @@ export function createApp() {
   app.use(errorHandler);
   return app;
 }
+
+export default createApp(); // Vercel uses this
